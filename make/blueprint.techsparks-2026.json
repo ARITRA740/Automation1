@@ -1,0 +1,264 @@
+{
+  "scenario_name": "TechSparks_2026_GTM_AI_Native_Outreach",
+  "version": "1.0.0",
+  "notes": [
+    "Blueprint-style JSON spec for Make.com implementation.",
+    "Use Make UI to map modules 1:1 as listed.",
+    "All AI outputs are schema-constrained JSON."
+  ],
+  "schedule": {
+    "type": "interval",
+    "every_minutes": 15
+  },
+  "google_sheets": {
+    "tabs": {
+      "raw": "Leads_Raw",
+      "processed": "Leads_Processed",
+      "manual_review": "Manual_Review",
+      "run_log": "Run_Log"
+    },
+    "required_columns_raw": [
+      "Name",
+      "Company",
+      "JobTitle",
+      "Email",
+      "Processed"
+    ],
+    "required_columns_processed": [
+      "Name",
+      "Company",
+      "JobTitle",
+      "Email",
+      "LinkedInURL",
+      "Tier",
+      "Status",
+      "PersonaSummary",
+      "PainPoint",
+      "OutreachAngle",
+      "SenderProfile",
+      "Channel",
+      "ProcessedAt"
+    ]
+  },
+  "modules": [
+    {
+      "id": "M1",
+      "name": "FetchUnprocessedRows",
+      "app": "Google Sheets",
+      "operation": "Search Rows",
+      "config": {
+        "sheet": "Leads_Raw",
+        "filter": "Processed != TRUE"
+      }
+    },
+    {
+      "id": "M2",
+      "name": "CheckDuplicates",
+      "app": "Google Sheets",
+      "operation": "Search Rows",
+      "config": {
+        "sheet": "Leads_Processed",
+        "filter": "Email == {{M1.Email}} OR (Name == {{M1.Name}} AND Company == {{M1.Company}})"
+      }
+    },
+    {
+      "id": "M3",
+      "name": "SkipIfDuplicate",
+      "app": "Flow Control",
+      "operation": "Filter",
+      "config": {
+        "condition": "{{M2.row_count}} == 0"
+      },
+      "on_fail": {
+        "action": "AppendRunLog",
+        "payload": {
+          "status": "Skipped-Duplicate",
+          "name": "{{M1.Name}}",
+          "company": "{{M1.Company}}",
+          "email": "{{M1.Email}}",
+          "timestamp": "{{now}}"
+        }
+      }
+    },
+    {
+      "id": "M4",
+      "name": "LinkedInSearch",
+      "app": "HTTP",
+      "operation": "GET",
+      "config": {
+        "url": "https://serpapi.com/search.json",
+        "query_params": {
+          "engine": "google",
+          "q": "site:linkedin.com/in/ {{M1.Name}} {{M1.Company}}",
+          "hl": "en",
+          "gl": "us",
+          "api_key": "{{SERPAPI_KEY}}"
+        }
+      }
+    },
+    {
+      "id": "M5",
+      "name": "ExtractLinkedIn",
+      "app": "Tools",
+      "operation": "Set variable",
+      "config": {
+        "linkedin_url": "{{first(M4.organic_results[?regexmatch(link, '^https://(www\\\\.)?linkedin\\\\.com/in/')].link)}}",
+        "linkedin_found": "{{if(empty(linkedin_url), false, true)}}"
+      }
+    },
+    {
+      "id": "M6",
+      "name": "SeniorityTier",
+      "app": "Tools",
+      "operation": "Set variable",
+      "config": {
+        "tier": "{{if(regexmatch(lower(M1.JobTitle), '(founder|ceo|cto|vp|director|head)'), 'Tier 1', if(regexmatch(lower(M1.JobTitle), '(manager|lead|engineer|associate)'), 'Tier 2', 'Tier 2'))}}"
+      }
+    },
+    {
+      "id": "M7",
+      "name": "GeneratePersonaJSON",
+      "app": "OpenAI",
+      "operation": "Create a Chat Completion",
+      "config": {
+        "model": "gpt-4o-mini",
+        "temperature": 0.2,
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a GTM Strategist. Analyze the user's Job Title and Company. Output a JSON object with: persona_summary (Max 20 words), pain_point (related to pricing intelligence or data automation in their industry), outreach_angle (specific hook for TechSparks attendees). No extra keys."
+          },
+          {
+            "role": "user",
+            "content": "Name: {{M1.Name}}\\nCompany: {{M1.Company}}\\nJobTitle: {{M1.JobTitle}}\\nEvent: TechSparks 2026"
+          }
+        ],
+        "response_format_file": "openai/response_format.gtm_persona.json"
+      }
+    },
+    {
+      "id": "M8",
+      "name": "QualityGate",
+      "app": "Tools",
+      "operation": "Set variable",
+      "config": {
+        "persona_words": "{{length(split(trim(M7.persona_summary), ' '))}}",
+        "contains_event_hook": "{{regexmatch(lower(M7.outreach_angle), 'techsparks')}}",
+        "contains_topic": "{{regexmatch(lower(M7.pain_point), '(pricing|intelligence|automation|assortment|data)')}}",
+        "low_confidence": "{{if(persona_words > 20 OR not(contains_event_hook) OR not(contains_topic), true, false)}}"
+      }
+    },
+    {
+      "id": "M9",
+      "name": "ManualReviewIfLowConfidence",
+      "app": "Google Sheets",
+      "operation": "Add a Row",
+      "config": {
+        "sheet": "Manual_Review",
+        "fields": {
+          "Name": "{{M1.Name}}",
+          "Company": "{{M1.Company}}",
+          "JobTitle": "{{M1.JobTitle}}",
+          "Email": "{{M1.Email}}",
+          "LinkedInURL": "{{M5.linkedin_url}}",
+          "Tier": "{{M6.tier}}",
+          "PersonaSummary": "{{M7.persona_summary}}",
+          "PainPoint": "{{M7.pain_point}}",
+          "OutreachAngle": "{{M7.outreach_angle}}",
+          "Reason": "Low Confidence AI Output",
+          "CreatedAt": "{{now}}"
+        }
+      },
+      "filter": "{{M8.low_confidence}} == true"
+    },
+    {
+      "id": "M10",
+      "name": "RouteByTier",
+      "app": "Flow Control",
+      "operation": "Router",
+      "filter": "{{M8.low_confidence}} == false",
+      "routes": [
+        {
+          "name": "Tier1Route",
+          "condition": "{{M6.tier}} == 'Tier 1'",
+          "actions": [
+            {
+              "app": "Gmail",
+              "operation": "Create Draft",
+              "sender_profile": "CEO/Founder Profile",
+              "subject": "TechSparks 2026: Market Intelligence for {{M1.Company}}",
+              "body_template": "Hi {{first(M1.Name)}}, caught your profile on the TechSparks attendee list. Given your role at {{M1.Company}}, I thought you'd find our work on {{M7.pain_point}} relevant. I'm currently working with a YC-backed company specializing in Market Intelligence and Assortment Insights. Would you be open to a quick intro?"
+            },
+            {
+              "app": "Google Sheets",
+              "operation": "Add a Row",
+              "sheet": "Leads_Processed",
+              "fields": {
+                "Name": "{{M1.Name}}",
+                "Company": "{{M1.Company}}",
+                "JobTitle": "{{M1.JobTitle}}",
+                "Email": "{{M1.Email}}",
+                "LinkedInURL": "{{M5.linkedin_url}}",
+                "Tier": "{{M6.tier}}",
+                "Status": "{{if(M5.linkedin_found, 'Routed', 'Email Only')}}",
+                "PersonaSummary": "{{M7.persona_summary}}",
+                "PainPoint": "{{M7.pain_point}}",
+                "OutreachAngle": "{{M7.outreach_angle}}",
+                "SenderProfile": "CEO/Founder Profile",
+                "Channel": "{{if(M5.linkedin_found, 'LinkedIn Manual Draft + High-level Email', 'High-level Email')}}",
+                "ProcessedAt": "{{now}}"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tier2Route",
+          "condition": "{{M6.tier}} == 'Tier 2'",
+          "actions": [
+            {
+              "app": "Gmail",
+              "operation": "Send an Email",
+              "sender_profile": "SDR/Automation Engineer Profile",
+              "subject": "TechSparks 2026: Data Automation for {{M1.Company}}",
+              "body_template": "Hi {{first(M1.Name)}}, caught your profile on the TechSparks attendee list. Given your role at {{M1.Company}}, I thought you'd find our work on {{M7.pain_point}} relevant. I'm currently working with a YC-backed company specializing in Data Automation. Would you be open to a quick intro?"
+            },
+            {
+              "app": "Google Sheets",
+              "operation": "Add a Row",
+              "sheet": "Leads_Processed",
+              "fields": {
+                "Name": "{{M1.Name}}",
+                "Company": "{{M1.Company}}",
+                "JobTitle": "{{M1.JobTitle}}",
+                "Email": "{{M1.Email}}",
+                "LinkedInURL": "{{M5.linkedin_url}}",
+                "Tier": "{{M6.tier}}",
+                "Status": "{{if(M5.linkedin_found, 'Routed', 'Email Only')}}",
+                "PersonaSummary": "{{M7.persona_summary}}",
+                "PainPoint": "{{M7.pain_point}}",
+                "OutreachAngle": "{{M7.outreach_angle}}",
+                "SenderProfile": "SDR/Automation Engineer Profile",
+                "Channel": "Automated Email via Gmail",
+                "ProcessedAt": "{{now}}"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "M11",
+      "name": "MarkRawAsProcessed",
+      "app": "Google Sheets",
+      "operation": "Update Row",
+      "config": {
+        "sheet": "Leads_Raw",
+        "row_id": "{{M1.row_id}}",
+        "fields": {
+          "Processed": true,
+          "ProcessedAt": "{{now}}"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "type": "json_schema",
+  "json_schema": {
+    "name": "gtm_persona",
+    "strict": true,
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "persona_summary": {
+          "type": "string",
+          "description": "Max 20 words summary of persona",
+          "maxLength": 160
+        },
+        "pain_point": {
+          "type": "string",
+          "description": "Pain point tied to pricing intelligence or data automation",
+          "maxLength": 220
+        },
+        "outreach_angle": {
+          "type": "string",
+          "description": "Specific hook for TechSparks 2026 attendee outreach",
+          "maxLength": 220
+        }
+      },
+      "required": [
+        "persona_summary",
+        "pain_point",
+        "outreach_angle"
+      ]
+    }
+  }
+}

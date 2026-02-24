@@ -3,7 +3,10 @@ from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 from typing import Any, Dict, Optional
 
-from router import route_lead
+try:
+    from .router import route_lead
+except ImportError:
+    from router import route_lead
 
 
 app = FastAPI(title="GTM Router Service", version="1.0.0")
